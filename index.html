@@ -1,0 +1,741 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>極簡記帳｜先存再花與信用卡對帳</title>
+
+  <!-- iOS Safari PWA Meta -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="極簡記帳" />
+  <meta name="theme-color" content="#0b1120" />
+  <meta name="format-detection" content="telephone=no" />
+
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            slatebg: '#0b1120'
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- Chart.js CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+
+  <!-- Supabase JS v2 CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body class="bg-[#0b1120] text-slate-100 min-h-dvh selection:bg-sky-500/30">
+
+  <!-- ==================== 啟動載入遮罩 ==================== -->
+  <div id="boot-screen" class="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#0b1120] gap-4">
+    <img src="./icons/icon.svg" alt="極簡記帳" class="w-16 h-16 rounded-2xl shadow-lg" />
+    <div class="flex items-center gap-2 text-sm text-slate-400">
+      <span class="inline-block w-4 h-4 border-2 border-sky-400 border-t-transparent rounded-full animate-spin"></span>
+      <span>正在驗證登入狀態…</span>
+    </div>
+  </div>
+
+  <!-- ==================== 登入頁 ==================== -->
+  <section id="auth-view" class="hidden min-h-dvh flex items-center justify-center px-5 py-10 pt-safe">
+    <div class="w-full max-w-sm glass-card p-6 sm:p-7">
+      <div class="flex flex-col items-center text-center mb-6">
+        <img src="./icons/icon.svg" alt="極簡記帳" class="w-16 h-16 rounded-2xl shadow-lg mb-3" />
+        <h1 class="text-xl font-bold tracking-tight text-white">極簡記帳 PWA</h1>
+        <p class="text-xs text-slate-400 mt-1">先存再花預算監控・17 號結帳信用卡對帳</p>
+      </div>
+
+      <form id="login-form" class="space-y-4">
+        <div>
+          <label for="login-email" class="block text-xs font-medium text-slate-300 mb-1.5">Email 帳號</label>
+          <input
+            id="login-email"
+            type="email"
+            required
+            autocomplete="email"
+            placeholder="name@example.com"
+            class="dark-input w-full px-3.5 py-3 text-sm"
+          />
+        </div>
+        <div>
+          <label for="login-password" class="block text-xs font-medium text-slate-300 mb-1.5">密碼</label>
+          <input
+            id="login-password"
+            type="password"
+            required
+            autocomplete="current-password"
+            placeholder="請輸入密碼"
+            class="dark-input w-full px-3.5 py-3 text-sm"
+          />
+        </div>
+
+        <p id="login-error" class="hidden text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2"></p>
+
+        <button
+          id="login-submit"
+          type="submit"
+          class="w-full py-3.5 rounded-xl font-semibold text-sm text-slate-950 bg-gradient-to-r from-sky-400 to-emerald-400 hover:brightness-110 active:scale-[0.98] transition flex items-center justify-center gap-2"
+        >
+          <span>登入雲端帳本</span>
+        </button>
+      </form>
+
+      <p class="text-[11px] text-slate-500 text-center mt-5">
+        登入後自動保持工作階段，與桌面版／Discord 帳本即時同步
+      </p>
+    </div>
+  </section>
+
+  <!-- ==================== 主應用程式殼層 ==================== -->
+  <div id="app-shell" class="hidden min-h-dvh flex flex-col">
+    <!-- 頂部固定導覽列 -->
+    <header class="sticky top-0 z-30 frosted-bar border-b border-slate-800/80 pt-safe pb-3 px-4">
+      <div class="max-w-lg mx-auto flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <img src="./icons/icon.svg" alt="" class="w-8 h-8 rounded-xl shrink-0" />
+          <div class="min-w-0">
+            <h1 id="header-title" class="text-base font-bold text-white leading-tight truncate">先存再花總覽</h1>
+            <p id="header-subtitle" class="text-[11px] text-slate-400 truncate">雲端已連線</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button
+            id="btn-refresh"
+            type="button"
+            title="重新同步資料"
+            class="w-9 h-9 rounded-xl bg-slate-800/80 border border-slate-700/70 flex items-center justify-center text-slate-300 hover:text-white active:scale-95 transition"
+          >
+            <svg id="refresh-icon" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+          </button>
+          <button
+            id="btn-logout"
+            type="button"
+            title="登出"
+            class="px-2.5 h-9 rounded-xl bg-slate-800/80 border border-slate-700/70 text-xs font-medium text-slate-300 hover:text-rose-300 active:scale-95 transition"
+          >
+            登出
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- 主內容區 -->
+    <main class="flex-1 w-full max-w-lg mx-auto px-4 pt-4 main-scroll-pad">
+
+      <!-- ==================== 分頁一：總覽與「先存再花」存款監控 ==================== -->
+      <section id="panel-overview" class="tab-panel space-y-4">
+        <!-- 月份切換列 -->
+        <div class="flex items-center justify-between glass-card px-3 py-2.5">
+          <button id="overview-prev-month" type="button" class="w-9 h-9 rounded-xl bg-slate-800/80 flex items-center justify-center text-slate-300 active:scale-95">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg>
+          </button>
+          <div class="flex items-center gap-2">
+            <span id="overview-month-label" class="text-base font-bold tabular-nums text-white">----</span>
+            <button id="overview-today-month" type="button" class="text-[11px] px-2 py-0.5 rounded-lg bg-sky-500/15 text-sky-300 border border-sky-500/30">本月</button>
+          </div>
+          <button id="overview-next-month" type="button" class="w-9 h-9 rounded-xl bg-slate-800/80 flex items-center justify-center text-slate-300 active:scale-95">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
+          </button>
+        </div>
+
+        <!-- 先存再花核心監控卡片 -->
+        <div class="glass-card p-5 space-y-4">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="text-xs font-medium text-slate-400">本月剩餘可用額度</span>
+                <span id="budget-status-badge" class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">健康</span>
+              </div>
+              <div id="overview-remaining" class="text-3xl sm:text-4xl font-extrabold tabular-nums tracking-tight text-white mt-1">$0</div>
+            </div>
+            <button
+              id="btn-edit-goal"
+              type="button"
+              class="px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-500/35 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 active:scale-95 transition shrink-0"
+            >
+              編輯目標
+            </button>
+          </div>
+
+          <!-- 今日平均可用額度 -->
+          <div id="daily-allowance-box" class="flex items-center justify-between rounded-2xl px-4 py-3 bg-slate-900/80 border border-slate-700/60">
+            <div>
+              <p class="text-[11px] text-slate-400">今日平均可用額度</p>
+              <p id="overview-days-left" class="text-[11px] text-slate-500 mt-0.5">本月剩餘 -- 天</p>
+            </div>
+            <div class="text-right">
+              <span id="overview-daily-avg" class="text-xl font-bold tabular-nums text-emerald-400">$0</span>
+              <span class="text-xs text-slate-400"> / 天</span>
+            </div>
+          </div>
+
+          <!-- 進度條 -->
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="text-slate-400">可用額度剩餘比例</span>
+              <span id="overview-progress-label" class="font-semibold tabular-nums text-slate-200">--%</span>
+            </div>
+            <div class="w-full h-3 rounded-full bg-slate-800 overflow-hidden p-0.5">
+              <div id="overview-progress-bar" class="h-full rounded-full bg-gradient-to-r from-sky-400 to-emerald-400 transition-all duration-300" style="width: 0%"></div>
+            </div>
+            <p id="overview-formula-hint" class="text-[11px] text-slate-500 leading-relaxed">
+              本月預算 − 目標存款 − 啟用中固定支出 − 本月其他已花費
+            </p>
+          </div>
+
+          <!-- 四格公式明細 -->
+          <div class="grid grid-cols-2 gap-2.5 pt-1">
+            <div class="sub-tile p-3">
+              <div class="text-[11px] text-slate-400">本月預算</div>
+              <div id="overview-budget" class="text-base font-bold tabular-nums text-white mt-0.5">$0</div>
+            </div>
+            <div class="sub-tile p-3">
+              <div class="text-[11px] text-slate-400">目標存款（先存）</div>
+              <div id="overview-target-saving" class="text-base font-bold tabular-nums text-sky-300 mt-0.5">$0</div>
+            </div>
+            <div class="sub-tile p-3">
+              <div class="text-[11px] text-slate-400">固定支出（啟用中）</div>
+              <div id="overview-fixed-total" class="text-base font-bold tabular-nums text-amber-300 mt-0.5">$0</div>
+            </div>
+            <div class="sub-tile p-3">
+              <div class="text-[11px] text-slate-400">本月其他已花費</div>
+              <div id="overview-other-spent" class="text-base font-bold tabular-nums text-rose-300 mt-0.5">$0</div>
+            </div>
+          </div>
+
+          <!-- 本月收支補充列 -->
+          <div class="flex items-center justify-between text-xs pt-2 border-t border-slate-800/80 text-slate-400">
+            <span>本月已記總支出：<strong id="overview-all-expense" class="text-slate-200 tabular-nums">$0</strong></span>
+            <span>本月收入：<strong id="overview-total-income" class="text-emerald-400 tabular-nums">$0</strong></span>
+          </div>
+        </div>
+
+        <!-- 當月分類花費圓餅圖 -->
+        <div class="glass-card p-5 space-y-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <h2 class="text-sm font-bold text-white">當月各分類花費佔比</h2>
+              <p class="text-[11px] text-slate-400 mt-0.5">含本月所有消費支出（排除轉入股市）</p>
+            </div>
+            <span id="overview-chart-count" class="text-[11px] text-slate-400 tabular-nums">0 筆</span>
+          </div>
+
+          <div id="chart-wrapper" class="relative w-full max-w-[240px] mx-auto aspect-square flex items-center justify-center">
+            <canvas id="category-chart"></canvas>
+            <div id="chart-center-label" class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
+              <span class="text-[11px] text-slate-400">本月消費</span>
+              <span id="chart-center-total" class="text-lg font-extrabold tabular-nums text-white">$0</span>
+            </div>
+          </div>
+
+          <div id="chart-empty" class="hidden py-8 text-center text-xs text-slate-500">
+            本月尚無消費支出紀錄
+          </div>
+
+          <div id="category-breakdown-list" class="space-y-2"></div>
+        </div>
+      </section>
+
+      <!-- ==================== 分頁二：快速補記與明細管理 ==================== -->
+      <section id="panel-entry" class="tab-panel hidden space-y-4">
+        <div class="glass-card p-5 space-y-4">
+          <div class="flex items-center justify-between">
+            <h2 class="text-sm font-bold text-white">快速補記</h2>
+            <!-- 支出／收入切換 -->
+            <div class="inline-flex rounded-xl bg-slate-900/90 p-1 border border-slate-800">
+              <button
+                id="entry-type-expense"
+                type="button"
+                class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition bg-rose-500/20 text-rose-300 border border-rose-500/40"
+              >
+                支出
+              </button>
+              <button
+                id="entry-type-income"
+                type="button"
+                class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition text-slate-400 border border-transparent"
+              >
+                收入
+              </button>
+            </div>
+          </div>
+
+          <form id="quick-entry-form" class="space-y-3.5">
+            <!-- 品項 + 自動推薦提示 -->
+            <div>
+              <div class="flex items-center justify-between mb-1.5">
+                <label for="entry-item" class="text-xs font-medium text-slate-300">品項</label>
+                <span id="entry-auto-cat-badge" class="hidden text-[11px] px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                  ✨ 推薦分類
+                </span>
+              </div>
+              <input
+                id="entry-item"
+                type="text"
+                required
+                placeholder="例如：星巴克拿鐵、晚餐便當、捷運車資…"
+                class="dark-input w-full px-3.5 py-3 text-sm"
+              />
+            </div>
+
+            <!-- 金額與日期 -->
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label for="entry-amount" class="block text-xs font-medium text-slate-300 mb-1.5">金額 (TWD)</label>
+                <input
+                  id="entry-amount"
+                  type="number"
+                  inputmode="numeric"
+                  min="1"
+                  step="1"
+                  required
+                  placeholder="0"
+                  class="dark-input w-full px-3.5 py-3 text-base font-bold tabular-nums"
+                />
+              </div>
+              <div>
+                <label for="entry-date" class="block text-xs font-medium text-slate-300 mb-1.5">消費日期</label>
+                <input
+                  id="entry-date"
+                  type="date"
+                  required
+                  class="dark-input w-full px-3 py-3 text-sm tabular-nums"
+                />
+              </div>
+            </div>
+
+            <!-- 分類快速點選 -->
+            <div>
+              <div class="flex items-center justify-between mb-1.5">
+                <label class="text-xs font-medium text-slate-300">分類</label>
+                <span id="entry-selected-cat-text" class="text-[11px] font-semibold text-sky-300">食物</span>
+              </div>
+              <div id="entry-category-grid" class="grid grid-cols-4 gap-1.5"></div>
+            </div>
+
+            <!-- 支付方式切換（僅支出顯示刷卡與帳期） -->
+            <div id="entry-payment-section" class="space-y-2">
+              <label class="block text-xs font-medium text-slate-300">支付方式</label>
+              <div class="grid grid-cols-2 gap-2">
+                <button
+                  id="entry-pm-card"
+                  type="button"
+                  class="py-2.5 px-3 rounded-xl text-xs font-semibold border transition flex items-center justify-center gap-1.5 bg-sky-500/20 border-sky-400/60 text-sky-200"
+                >
+                  <span>💳</span>
+                  <span>刷卡（17 號結帳）</span>
+                </button>
+                <button
+                  id="entry-pm-cash"
+                  type="button"
+                  class="py-2.5 px-3 rounded-xl text-xs font-semibold border transition flex items-center justify-center gap-1.5 bg-slate-900/70 border-slate-700/70 text-slate-400"
+                >
+                  <span>💵</span>
+                  <span>現金</span>
+                </button>
+              </div>
+              <div id="entry-billing-preview" class="flex items-center justify-between px-3 py-2 rounded-xl bg-sky-500/10 border border-sky-500/25 text-xs">
+                <span class="text-sky-300/90">歸屬信用卡帳期</span>
+                <span id="entry-billing-month-text" class="font-bold tabular-nums text-sky-200">----</span>
+              </div>
+            </div>
+
+            <!-- 備註 -->
+            <div>
+              <label for="entry-note" class="block text-xs font-medium text-slate-300 mb-1.5">備註（選填）</label>
+              <input
+                id="entry-note"
+                type="text"
+                placeholder="補充說明…"
+                class="dark-input w-full px-3.5 py-2.5 text-sm"
+              />
+            </div>
+
+            <button
+              id="entry-submit-btn"
+              type="submit"
+              class="w-full py-3.5 rounded-xl font-bold text-sm text-slate-950 bg-gradient-to-r from-sky-400 to-emerald-400 hover:brightness-110 active:scale-[0.98] transition"
+            >
+              記一筆
+            </button>
+          </form>
+        </div>
+
+        <!-- 近期交易列表 -->
+        <div class="glass-card p-4 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-bold text-white">近期交易明細</h2>
+              <p class="text-[11px] text-slate-400">點選任一筆即可編輯或刪除</p>
+            </div>
+            <span id="recent-tx-count" class="text-[11px] text-slate-400 tabular-nums">0 筆</span>
+          </div>
+
+          <!-- 篩選列 -->
+          <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            <button type="button" data-tx-filter="all" class="tx-filter-btn filter-chip active px-3 py-1.5 rounded-full text-xs font-medium shrink-0">全部</button>
+            <button type="button" data-tx-filter="credit_card" class="tx-filter-btn filter-chip px-3 py-1.5 rounded-full text-xs font-medium shrink-0">💳 刷卡</button>
+            <button type="button" data-tx-filter="cash" class="tx-filter-btn filter-chip px-3 py-1.5 rounded-full text-xs font-medium shrink-0">💵 現金</button>
+            <button type="button" data-tx-filter="income" class="tx-filter-btn filter-chip px-3 py-1.5 rounded-full text-xs font-medium shrink-0">收入</button>
+          </div>
+
+          <div id="recent-tx-list" class="space-y-2"></div>
+        </div>
+      </section>
+
+      <!-- ==================== 分頁三：信用卡差異對帳器 ==================== -->
+      <section id="panel-reconcile" class="tab-panel hidden space-y-4">
+        <!-- 帳單期別切換 -->
+        <div class="glass-card p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <button id="rec-prev-cycle" type="button" class="w-9 h-9 rounded-xl bg-slate-800/80 flex items-center justify-center text-slate-300 active:scale-95">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg>
+            </button>
+            <div class="text-center">
+              <div class="flex items-center justify-center gap-2">
+                <span id="rec-billing-month-label" class="text-base font-extrabold tabular-nums text-white">----</span>
+                <span class="text-xs text-slate-400">期帳單</span>
+                <button id="rec-current-cycle" type="button" class="text-[11px] px-2 py-0.5 rounded-lg bg-sky-500/15 text-sky-300 border border-sky-500/30">本期</button>
+              </div>
+            </div>
+            <button id="rec-next-cycle" type="button" class="w-9 h-9 rounded-xl bg-slate-800/80 flex items-center justify-center text-slate-300 active:scale-95">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
+            </button>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2 text-center">
+            <div class="sub-tile py-2 px-2.5">
+              <div class="text-[10px] text-slate-400">消費區間（17 號結帳）</div>
+              <div id="rec-cycle-range" class="text-xs font-semibold tabular-nums text-slate-200 mt-0.5">--/-- ~ --/--</div>
+            </div>
+            <div class="sub-tile py-2 px-2.5">
+              <div class="text-[10px] text-slate-400">繳款截止日（次月 2 號）</div>
+              <div id="rec-due-date" class="text-xs font-semibold tabular-nums text-amber-300 mt-0.5">----/--/--</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 系統總額 vs 銀行帳單比對卡片 -->
+        <div class="glass-card p-5 space-y-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <div class="text-xs text-slate-400">系統加總本期刷卡總額</div>
+              <div id="rec-system-total" class="text-3xl font-extrabold tabular-nums text-white mt-0.5">$0</div>
+            </div>
+            <div class="text-right">
+              <div class="text-[11px] text-slate-400">明細核對進度</div>
+              <div id="rec-checked-progress" class="text-sm font-bold tabular-nums text-sky-300 mt-0.5">0 / 0 筆</div>
+            </div>
+          </div>
+
+          <!-- 銀行實收帳單輸入 -->
+          <div class="space-y-2 pt-2 border-t border-slate-800/80">
+            <label for="rec-actual-bill" class="block text-xs font-medium text-slate-300">銀行電子帳單實收總額</label>
+            <div class="flex gap-2">
+              <input
+                id="rec-actual-bill"
+                type="number"
+                inputmode="numeric"
+                min="0"
+                step="1"
+                placeholder="輸入銀行帳單金額…"
+                class="dark-input flex-1 px-3.5 py-2.5 text-base font-bold tabular-nums"
+              />
+              <button
+                id="rec-save-bill-btn"
+                type="button"
+                class="px-4 py-2.5 rounded-xl bg-sky-500 text-slate-950 font-bold text-xs hover:brightness-110 active:scale-95 transition shrink-0"
+              >
+                儲存帳單
+              </button>
+            </div>
+          </div>
+
+          <!-- 差額結果與一鍵補登 -->
+          <div id="rec-diff-card" class="rounded-2xl p-3.5 bg-slate-900/80 border border-slate-700/70 space-y-3">
+            <div class="flex items-center justify-between">
+              <span class="text-xs text-slate-400">帳單差額（實收 − 系統）</span>
+              <span id="rec-diff-amount" class="text-lg font-extrabold tabular-nums text-slate-300">尚未輸入帳單</span>
+            </div>
+            <p id="rec-diff-hint" class="text-[11px] text-slate-500 leading-relaxed">
+              請輸入銀行電子帳單實收總額並儲存，系統將自動計算差額。
+            </p>
+            <button
+              id="rec-adjust-btn"
+              type="button"
+              class="hidden w-full py-2.5 rounded-xl text-xs font-bold bg-amber-400 text-slate-950 hover:brightness-110 active:scale-[0.98] transition"
+            >
+              一鍵補登差額調整（帳面歸零）
+            </button>
+          </div>
+
+          <!-- 已繳款結案切換 -->
+          <div class="flex items-center justify-between pt-1">
+            <div>
+              <div class="text-xs font-medium text-slate-300">本期帳單已繳款結案</div>
+              <div class="text-[11px] text-slate-500">同步更新至 credit_card_statements</div>
+            </div>
+            <button id="rec-settled-switch" type="button" role="switch" aria-checked="false" class="ios-switch">
+              <span class="ios-switch-thumb"></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 本期刷卡明細清單 -->
+        <div class="glass-card p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <div>
+              <h2 class="text-sm font-bold text-white">本期刷卡明細</h2>
+              <p class="text-[11px] text-slate-400">點選左側核對打勾，或點「延至下期」處理跨期請款</p>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-1.5">
+            <button type="button" data-rec-filter="all" class="rec-filter-btn filter-chip active px-3 py-1.5 rounded-full text-xs font-medium">全部</button>
+            <button type="button" data-rec-filter="unreconciled" class="rec-filter-btn filter-chip px-3 py-1.5 rounded-full text-xs font-medium">未核對</button>
+            <button type="button" data-rec-filter="reconciled" class="rec-filter-btn filter-chip px-3 py-1.5 rounded-full text-xs font-medium">已核對</button>
+          </div>
+
+          <div id="rec-tx-list" class="space-y-2.5"></div>
+        </div>
+      </section>
+
+      <!-- ==================== 分頁四：固定支出管理 ==================== -->
+      <section id="panel-recurring" class="tab-panel hidden space-y-4">
+        <div class="glass-card p-5 space-y-3">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <div class="text-xs text-slate-400">啟用中每月固定支出合計</div>
+              <div id="recurring-active-total" class="text-3xl font-extrabold tabular-nums text-white mt-0.5">$0</div>
+              <p id="recurring-summary-sub" class="text-[11px] text-slate-400 mt-1">刷卡 $0・現金 $0・啟用 0 / 0 項</p>
+            </div>
+            <button
+              id="btn-add-recurring"
+              type="button"
+              class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-sky-400 to-emerald-400 text-slate-950 font-bold text-xs active:scale-95 transition shrink-0"
+            >
+              + 新增項目
+            </button>
+          </div>
+          <p class="text-[11px] text-slate-500 leading-relaxed pt-2 border-t border-slate-800/80">
+            啟用中的固定支出會即時納入「總覽」的先存再花預算公式預扣計算，並與雲端自動入帳同步。
+          </p>
+        </div>
+
+        <div id="recurring-list" class="space-y-2.5"></div>
+      </section>
+
+    </main>
+
+    <!-- 底部 4 格固定導覽列（支援 iOS 安全區留白） -->
+    <nav class="fixed bottom-0 inset-x-0 z-30 frosted-bar border-t border-slate-800/80 pt-1.5 pb-safe-nav px-2">
+      <div class="max-w-lg mx-auto grid grid-cols-4 gap-1">
+        <button type="button" data-tab="overview" class="nav-item active flex flex-col items-center justify-center py-1 gap-0.5">
+          <span class="nav-pill w-12 h-7 rounded-full flex items-center justify-center">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M11 3.055A9.001 9.001 0 1020.945 13H11V3.055z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M20.488 9H15V3.512A9.025 9.025 0 0120.488 9z" />
+            </svg>
+          </span>
+          <span class="text-[11px] font-semibold">總覽</span>
+        </button>
+
+        <button type="button" data-tab="entry" class="nav-item flex flex-col items-center justify-center py-1 gap-0.5">
+          <span class="nav-pill w-12 h-7 rounded-full flex items-center justify-center">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
+            </svg>
+          </span>
+          <span class="text-[11px] font-semibold">補記</span>
+        </button>
+
+        <button type="button" data-tab="reconcile" class="nav-item flex flex-col items-center justify-center py-1 gap-0.5">
+          <span class="nav-pill w-12 h-7 rounded-full flex items-center justify-center">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
+            </svg>
+          </span>
+          <span class="text-[11px] font-semibold">對帳</span>
+        </button>
+
+        <button type="button" data-tab="recurring" class="nav-item flex flex-col items-center justify-center py-1 gap-0.5">
+          <span class="nav-pill w-12 h-7 rounded-full flex items-center justify-center">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+          </span>
+          <span class="text-[11px] font-semibold">固定</span>
+        </button>
+      </div>
+    </nav>
+  </div>
+
+  <!-- ==================== Modal 1：編輯當月預算與目標存款 ==================== -->
+  <div id="modal-goal" class="hidden fixed inset-0 z-40 modal-backdrop flex items-end sm:items-center justify-center">
+    <div class="modal-sheet w-full max-w-lg p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 id="modal-goal-title" class="text-base font-bold text-white">編輯預算與目標存款</h3>
+        <button type="button" data-close-modal="modal-goal" class="w-8 h-8 rounded-full bg-slate-800 text-slate-400 flex items-center justify-center">✕</button>
+      </div>
+      <form id="goal-form" class="space-y-3.5">
+        <div>
+          <label for="goal-budget" class="block text-xs font-medium text-slate-300 mb-1.5">本月預算（總預算上限）</label>
+          <input id="goal-budget" type="number" inputmode="numeric" min="0" step="1" required class="dark-input w-full px-3.5 py-3 text-base font-bold tabular-nums" />
+        </div>
+        <div>
+          <label for="goal-target-saving" class="block text-xs font-medium text-slate-300 mb-1.5">本月目標存款（先存起來）</label>
+          <input id="goal-target-saving" type="number" inputmode="numeric" min="0" step="1" required class="dark-input w-full px-3.5 py-3 text-base font-bold tabular-nums" />
+        </div>
+        <div>
+          <label for="goal-income" class="block text-xs font-medium text-slate-300 mb-1.5">本月預期月收入（同步欄位，選填）</label>
+          <input id="goal-income" type="number" inputmode="numeric" min="0" step="1" class="dark-input w-full px-3.5 py-3 text-sm tabular-nums" />
+        </div>
+        <div class="flex gap-2 pt-2">
+          <button type="button" data-close-modal="modal-goal" class="flex-1 py-3 rounded-xl bg-slate-800 text-slate-300 text-sm font-semibold">取消</button>
+          <button type="submit" class="flex-1 py-3 rounded-xl bg-gradient-to-r from-sky-400 to-emerald-400 text-slate-950 text-sm font-bold">儲存設定</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== Modal 2：編輯／刪除交易明細 ==================== -->
+  <div id="modal-edit-tx" class="hidden fixed inset-0 z-40 modal-backdrop flex items-end sm:items-center justify-center">
+    <div class="modal-sheet w-full max-w-lg p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-bold text-white">編輯交易明細</h3>
+        <button type="button" data-close-modal="modal-edit-tx" class="w-8 h-8 rounded-full bg-slate-800 text-slate-400 flex items-center justify-center">✕</button>
+      </div>
+      <form id="edit-tx-form" class="space-y-3">
+        <input id="edit-tx-id" type="hidden" />
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label for="edit-tx-type" class="block text-xs text-slate-400 mb-1">類型</label>
+            <select id="edit-tx-type" class="dark-input w-full px-3 py-2.5 text-sm">
+              <option value="expense">支出</option>
+              <option value="income">收入</option>
+              <option value="invest_transfer">轉入股市</option>
+            </select>
+          </div>
+          <div>
+            <label for="edit-tx-category" class="block text-xs text-slate-400 mb-1">分類</label>
+            <select id="edit-tx-category" class="dark-input w-full px-3 py-2.5 text-sm"></select>
+          </div>
+        </div>
+
+        <div>
+          <label for="edit-tx-item" class="block text-xs text-slate-400 mb-1">品項</label>
+          <input id="edit-tx-item" type="text" required class="dark-input w-full px-3.5 py-2.5 text-sm" />
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label for="edit-tx-amount" class="block text-xs text-slate-400 mb-1">金額</label>
+            <input id="edit-tx-amount" type="number" inputmode="numeric" min="1" step="1" required class="dark-input w-full px-3.5 py-2.5 text-base font-bold tabular-nums" />
+          </div>
+          <div>
+            <label for="edit-tx-date" class="block text-xs text-slate-400 mb-1">日期</label>
+            <input id="edit-tx-date" type="date" required class="dark-input w-full px-3 py-2.5 text-sm tabular-nums" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label for="edit-tx-pm" class="block text-xs text-slate-400 mb-1">支付方式</label>
+            <select id="edit-tx-pm" class="dark-input w-full px-3 py-2.5 text-sm">
+              <option value="credit_card">💳 刷卡</option>
+              <option value="cash">💵 現金</option>
+            </select>
+          </div>
+          <div>
+            <label for="edit-tx-billing" class="block text-xs text-slate-400 mb-1">歸屬帳期 (YYYY-MM)</label>
+            <input id="edit-tx-billing" type="month" class="dark-input w-full px-3 py-2.5 text-sm tabular-nums" />
+          </div>
+        </div>
+
+        <div>
+          <label for="edit-tx-note" class="block text-xs text-slate-400 mb-1">備註</label>
+          <input id="edit-tx-note" type="text" class="dark-input w-full px-3.5 py-2.5 text-sm" />
+        </div>
+
+        <div class="flex gap-2 pt-2">
+          <button id="btn-delete-tx" type="button" class="px-4 py-3 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-300 text-sm font-semibold">刪除</button>
+          <button type="button" data-close-modal="modal-edit-tx" class="flex-1 py-3 rounded-xl bg-slate-800 text-slate-300 text-sm font-semibold">取消</button>
+          <button type="submit" class="flex-1 py-3 rounded-xl bg-gradient-to-r from-sky-400 to-emerald-400 text-slate-950 text-sm font-bold">儲存修改</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== Modal 3：新增／編輯固定支出 ==================== -->
+  <div id="modal-recurring" class="hidden fixed inset-0 z-40 modal-backdrop flex items-end sm:items-center justify-center">
+    <div class="modal-sheet w-full max-w-lg p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 id="modal-recurring-title" class="text-base font-bold text-white">新增固定支出</h3>
+        <button type="button" data-close-modal="modal-recurring" class="w-8 h-8 rounded-full bg-slate-800 text-slate-400 flex items-center justify-center">✕</button>
+      </div>
+      <form id="recurring-form" class="space-y-3.5">
+        <input id="rec-edit-id" type="hidden" />
+        <div>
+          <label for="rec-edit-name" class="block text-xs text-slate-400 mb-1">名稱</label>
+          <input id="rec-edit-name" type="text" required placeholder="例如：訂閱費、保險費、電話費…" class="dark-input w-full px-3.5 py-2.5 text-sm" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label for="rec-edit-category" class="block text-xs text-slate-400 mb-1">分類</label>
+            <select id="rec-edit-category" class="dark-input w-full px-3 py-2.5 text-sm"></select>
+          </div>
+          <div>
+            <label for="rec-edit-amount" class="block text-xs text-slate-400 mb-1">金額</label>
+            <input id="rec-edit-amount" type="number" inputmode="numeric" min="1" step="1" required class="dark-input w-full px-3.5 py-2.5 text-base font-bold tabular-nums" />
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label for="rec-edit-day" class="block text-xs text-slate-400 mb-1">每月扣款日 (1~28)</label>
+            <input id="rec-edit-day" type="number" inputmode="numeric" min="1" max="28" value="1" required class="dark-input w-full px-3.5 py-2.5 text-sm tabular-nums" />
+          </div>
+          <div>
+            <label for="rec-edit-pm" class="block text-xs text-slate-400 mb-1">支付方式</label>
+            <select id="rec-edit-pm" class="dark-input w-full px-3 py-2.5 text-sm">
+              <option value="credit_card">💳 刷卡</option>
+              <option value="cash">💵 現金</option>
+            </select>
+          </div>
+        </div>
+        <label class="flex items-center justify-between py-1 cursor-pointer">
+          <span class="text-xs font-medium text-slate-300">啟用此固定支出</span>
+          <input id="rec-edit-active" type="checkbox" checked class="w-4 h-4 accent-emerald-400" />
+        </label>
+        <div class="flex gap-2 pt-2">
+          <button id="btn-delete-recurring" type="button" class="hidden px-4 py-3 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-300 text-sm font-semibold">刪除</button>
+          <button type="button" data-close-modal="modal-recurring" class="flex-1 py-3 rounded-xl bg-slate-800 text-slate-300 text-sm font-semibold">取消</button>
+          <button type="submit" class="flex-1 py-3 rounded-xl bg-gradient-to-r from-sky-400 to-emerald-400 text-slate-950 text-sm font-bold">儲存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== 浮動提示 Toast ==================== -->
+  <div id="toast-container" class="fixed inset-x-4 z-50 pointer-events-none flex flex-col items-center gap-2"></div>
+
+  <script src="./config.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

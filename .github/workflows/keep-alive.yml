@@ -1,0 +1,31 @@
+name: Supabase Keep-Alive
+
+on:
+  schedule:
+    # 每 4 天於 UTC 02:00（台灣時間 10:00）執行一次，避免 Supabase 免費方案 7 天閒置休眠
+    - cron: '0 2 */4 * *'
+  workflow_dispatch:
+
+jobs:
+  ping-supabase:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase REST endpoint
+        env:
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          if [ -z "$SUPABASE_PUBLISHABLE_KEY" ]; then
+            echo "Error: SUPABASE_PUBLISHABLE_KEY secret is not configured in GitHub Repository Secrets."
+            exit 1
+          fi
+
+          HTTP_CODE=$(curl -sS -o /dev/null -w "%{http_code}" \
+            -H "apikey: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}" \
+            https://wdxkibqaotbulvckbnqa.supabase.co/rest/v1/)
+
+          echo "Supabase keep-alive HTTP status: ${HTTP_CODE}"
+
+          if [ "$HTTP_CODE" = "000" ] || [ "$HTTP_CODE" -ge 500 ]; then
+            echo "Supabase endpoint unreachable or returned server error."
+            exit 1
+          fi
