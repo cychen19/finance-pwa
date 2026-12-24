@@ -203,8 +203,12 @@
           <!-- 四格公式明細 -->
           <div class="grid grid-cols-2 gap-2.5 pt-1">
             <div class="sub-tile p-3">
-              <div class="text-[11px] text-slate-400">本月預算</div>
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-[11px] text-slate-400">本月預算</span>
+                <span id="overview-budget-mode-badge" class="hidden text-[10px] px-1.5 py-0.5 rounded-md bg-sky-500/15 text-sky-300 border border-sky-500/30 shrink-0">連動收入</span>
+              </div>
               <div id="overview-budget" class="text-base font-bold tabular-nums text-white mt-0.5">$0</div>
+              <p id="overview-budget-fallback-hint" class="hidden text-[10px] text-amber-300/90 mt-1 leading-tight">尚無入帳收入，暫用預設預算</p>
             </div>
             <div class="sub-tile p-3">
               <div class="text-[11px] text-slate-400">目標存款（先存）</div>
@@ -217,13 +221,51 @@
             <div class="sub-tile p-3">
               <div class="text-[11px] text-slate-400">本月其他已花費</div>
               <div id="overview-other-spent" class="text-base font-bold tabular-nums text-rose-300 mt-0.5">$0</div>
+              <p id="overview-excluded-trip-hint" class="hidden text-[10px] text-cyan-300/85 mt-1 leading-tight">已排除旅遊 $0</p>
             </div>
+          </div>
+
+          <!-- 預算排除旅遊花費開關 -->
+          <div class="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 bg-slate-900/65 border border-slate-800/90">
+            <div class="min-w-0">
+              <div class="text-xs font-medium text-slate-200 flex items-center gap-1.5">
+                <span>✈️</span>
+                <span>日常預算排除旅遊花費</span>
+              </div>
+              <p class="text-[10px] text-slate-500 mt-0.5">避免機酒或出遊壓扁日常餐費（不影響信用卡對帳）</p>
+            </div>
+            <button id="overview-exclude-trip-switch" type="button" role="switch" aria-checked="true" class="ios-switch ios-switch-sm">
+              <span class="ios-switch-thumb"></span>
+            </button>
           </div>
 
           <!-- 本月收支補充列 -->
           <div class="flex items-center justify-between text-xs pt-2 border-t border-slate-800/80 text-slate-400">
             <span>本月已記總支出：<strong id="overview-all-expense" class="text-slate-200 tabular-nums">$0</strong></span>
             <span>本月收入：<strong id="overview-total-income" class="text-emerald-400 tabular-nums">$0</strong></span>
+          </div>
+        </div>
+
+        <!-- 本月投資達成率小卡片 -->
+        <div class="glass-card p-5 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-bold text-white flex items-center gap-1.5">
+                <span>📈</span>
+                <span>本月投資達成率</span>
+              </h2>
+              <p id="invest-progress-sub" class="text-[11px] text-slate-400 mt-0.5 tabular-nums">已轉入 $0 / 目標 $0</p>
+            </div>
+            <span id="invest-status-badge" class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-700/70 text-slate-300 border border-slate-600/60 shrink-0">未設目標</span>
+          </div>
+
+          <div class="w-full h-2.5 rounded-full bg-slate-800 overflow-hidden p-0.5">
+            <div id="invest-progress-bar" class="h-full rounded-full bg-gradient-to-r from-indigo-400 to-sky-400 transition-all duration-300" style="width: 0%"></div>
+          </div>
+
+          <div class="flex items-center justify-between text-xs tabular-nums">
+            <span class="text-slate-400">達成率 <strong id="invest-rate-text" class="text-white">0%</strong></span>
+            <span id="invest-gap-text" class="text-slate-400">尚未設定目標存款</span>
           </div>
         </div>
 
@@ -250,6 +292,40 @@
           </div>
 
           <div id="category-breakdown-list" class="space-y-2"></div>
+        </div>
+
+        <!-- 近 6 個月收支與儲蓄率趨勢（雙 Y 軸混合圖） -->
+        <div class="glass-card p-5 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-bold text-white">近 6 個月收支與儲蓄率趨勢</h2>
+              <p id="trend-range-label" class="text-[11px] text-slate-400 mt-0.5 tabular-nums">---- ~ ----</p>
+            </div>
+            <span id="trend-avg-rate" class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30 tabular-nums shrink-0">均儲蓄 --%</span>
+          </div>
+
+          <div id="trend-chart-wrapper" class="relative w-full h-[225px]">
+            <canvas id="trend-chart"></canvas>
+          </div>
+          <div id="trend-chart-empty" class="hidden py-8 text-center text-xs text-slate-500">
+            近 6 個月尚無收支資料
+          </div>
+        </div>
+
+        <!-- 旅遊花費統計小卡片 -->
+        <div class="glass-card p-5 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-bold text-white flex items-center gap-1.5">
+                <span>✈️</span>
+                <span>旅遊花費統計</span>
+              </h2>
+              <p class="text-[11px] text-slate-400 mt-0.5">點選任一旅程可直接篩選查看所有開銷明細</p>
+            </div>
+            <span id="trip-stats-total" class="text-xs font-bold tabular-nums text-cyan-300 shrink-0">$0</span>
+          </div>
+
+          <div id="trip-stats-list" class="space-y-2"></div>
         </div>
       </section>
 
@@ -357,6 +433,21 @@
               </div>
             </div>
 
+            <!-- 旅遊標籤（選填） -->
+            <div id="entry-trip-section" class="space-y-2">
+              <div class="flex items-center justify-between">
+                <label for="entry-trip-tag" class="text-xs font-medium text-slate-300">✈️ 旅遊標籤（選填）</label>
+                <button id="entry-trip-clear" type="button" class="hidden text-[11px] text-slate-400 hover:text-slate-200">清除標籤</button>
+              </div>
+              <div id="entry-trip-chips" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"></div>
+              <input
+                id="entry-trip-tag"
+                type="text"
+                placeholder="自訂旅程名稱（如：東京行、國內旅遊），留空為日常消費"
+                class="dark-input w-full px-3.5 py-2.5 text-sm"
+              />
+            </div>
+
             <!-- 備註 -->
             <div>
               <label for="entry-note" class="block text-xs font-medium text-slate-300 mb-1.5">備註（選填）</label>
@@ -379,7 +470,7 @@
         </div>
 
         <!-- 近期交易列表 -->
-        <div class="glass-card p-4 space-y-3">
+        <div id="recent-tx-section" class="glass-card p-4 space-y-3">
           <div class="flex items-center justify-between gap-2">
             <div>
               <h2 class="text-sm font-bold text-white">近期交易明細</h2>
@@ -388,12 +479,21 @@
             <span id="recent-tx-count" class="text-[11px] text-slate-400 tabular-nums">0 筆</span>
           </div>
 
-          <!-- 篩選列 -->
+          <!-- 支付／類型篩選列 -->
           <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
             <button type="button" data-tx-filter="all" class="tx-filter-btn filter-chip active px-3 py-1.5 rounded-full text-xs font-medium shrink-0">全部</button>
             <button type="button" data-tx-filter="credit_card" class="tx-filter-btn filter-chip px-3 py-1.5 rounded-full text-xs font-medium shrink-0">💳 刷卡</button>
             <button type="button" data-tx-filter="cash" class="tx-filter-btn filter-chip px-3 py-1.5 rounded-full text-xs font-medium shrink-0">💵 現金</button>
             <button type="button" data-tx-filter="income" class="tx-filter-btn filter-chip px-3 py-1.5 rounded-full text-xs font-medium shrink-0">收入</button>
+          </div>
+
+          <!-- 旅遊標籤篩選列 -->
+          <div id="recent-trip-filter-bar" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"></div>
+
+          <!-- 旅遊篩選小計提示列 -->
+          <div id="recent-trip-summary-bar" class="hidden rounded-xl px-3 py-2 bg-violet-500/12 border border-violet-400/30 flex items-center justify-between text-xs">
+            <span id="recent-trip-summary-label" class="text-violet-200 font-medium">✈️ 旅程篩選</span>
+            <span id="recent-trip-summary-amount" class="font-bold tabular-nums text-cyan-300">$0</span>
           </div>
 
           <div id="recent-tx-list" class="space-y-2"></div>
@@ -595,6 +695,20 @@
         <button type="button" data-close-modal="modal-goal" class="w-8 h-8 rounded-full bg-slate-800 text-slate-400 flex items-center justify-center">✕</button>
       </div>
       <form id="goal-form" class="space-y-3.5">
+        <!-- 自動連動本月實際收入開關 -->
+        <div class="rounded-2xl p-3.5 bg-slate-900/80 border border-slate-700/70 space-y-2">
+          <div class="flex items-center justify-between gap-3">
+            <div>
+              <div class="text-xs font-semibold text-white">⚡ 自動連動本月實際收入</div>
+              <p class="text-[11px] text-slate-400 mt-0.5">開啟後自動以本月已入帳總收入作為預算基準</p>
+            </div>
+            <button id="goal-auto-sync-switch" type="button" role="switch" aria-checked="false" class="ios-switch">
+              <span class="ios-switch-thumb"></span>
+            </button>
+          </div>
+          <p id="goal-auto-sync-hint" class="hidden text-[11px] px-2.5 py-1.5 rounded-xl bg-sky-500/12 border border-sky-500/25 text-sky-300 leading-relaxed"></p>
+        </div>
+
         <div>
           <label for="goal-budget" class="block text-xs font-medium text-slate-300 mb-1.5">本月預算（總預算上限）</label>
           <input id="goal-budget" type="number" inputmode="numeric" min="0" step="1" required class="dark-input w-full px-3.5 py-3 text-base font-bold tabular-nums" />
@@ -667,6 +781,16 @@
             <label for="edit-tx-billing" class="block text-xs text-slate-400 mb-1">歸屬帳期 (YYYY-MM)</label>
             <input id="edit-tx-billing" type="month" class="dark-input w-full px-3 py-2.5 text-sm tabular-nums" />
           </div>
+        </div>
+
+        <!-- 旅遊標籤（選填） -->
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between">
+            <label for="edit-tx-trip-tag" class="block text-xs text-slate-400">✈️ 旅遊標籤（選填）</label>
+            <button id="edit-trip-clear" type="button" class="hidden text-[11px] text-slate-400 hover:text-slate-200">清除</button>
+          </div>
+          <div id="edit-trip-chips" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"></div>
+          <input id="edit-tx-trip-tag" type="text" placeholder="留空代表日常消費" class="dark-input w-full px-3.5 py-2.5 text-sm" />
         </div>
 
         <div>

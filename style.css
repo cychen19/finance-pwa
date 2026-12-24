@@ -87,6 +87,54 @@ body {
   color: #64748b;
 }
 
+.dark-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  background: rgba(15, 23, 42, 0.5);
+  border-color: rgba(148, 163, 184, 0.14);
+}
+
+/* Trip tag chips & badges */
+.trip-chip {
+  background: rgba(139, 92, 246, 0.12);
+  border: 1px solid rgba(167, 139, 250, 0.28);
+  color: #c4b5fd;
+  transition: all 0.15s ease;
+}
+
+.trip-chip:active {
+  transform: scale(0.95);
+}
+
+.trip-chip.active {
+  background: linear-gradient(135deg, rgba(34, 211, 238, 0.24), rgba(168, 85, 247, 0.28));
+  border-color: rgba(56, 189, 248, 0.72);
+  color: #f0f9ff;
+  box-shadow: 0 0 0 1px rgba(168, 85, 247, 0.35);
+}
+
+.trip-badge {
+  background: linear-gradient(135deg, rgba(6, 182, 212, 0.2), rgba(168, 85, 247, 0.24));
+  border: 1px solid rgba(167, 139, 250, 0.42);
+  color: #e0e7ff;
+}
+
+/* Compact iOS toggle variant */
+.ios-switch.ios-switch-sm {
+  width: 38px;
+  height: 22px;
+}
+
+.ios-switch.ios-switch-sm .ios-switch-thumb {
+  left: 2.5px;
+  width: 17px;
+  height: 17px;
+}
+
+.ios-switch.ios-switch-sm[aria-checked="true"] .ios-switch-thumb {
+  transform: translateX(16px);
+}
+
 /* Date input calendar icon color fix for dark mode */
 input[type="date"]::-webkit-calendar-picker-indicator {
   filter: invert(0.8);

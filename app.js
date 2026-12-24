@@ -152,6 +152,49 @@
     return CATEGORY_COLORS[catName] || FALLBACK_PALETTE[index % FALLBACK_PALETTE.length];
   }
 
+  const EXCLUDE_TRIP_STORAGE_KEY = 'finance_pwa_exclude_trip_budget';
+
+  function loadExcludeTripPref() {
+    try {
+      const raw = window.localStorage.getItem(EXCLUDE_TRIP_STORAGE_KEY);
+      if (raw === null) return true; // 預設開啟：日常預算排除旅遊花費
+      return raw !== 'false';
+    } catch (_e) {
+      return true;
+    }
+  }
+
+  function saveExcludeTripPref(val) {
+    try {
+      window.localStorage.setItem(EXCLUDE_TRIP_STORAGE_KEY, val ? 'true' : 'false');
+    } catch (_e) {
+      // ignore storage errors in restricted browsing modes
+    }
+  }
+
+  function getSixMonthSequence(endYm) {
+    const months = [];
+    for (let offset = -5; offset <= 0; offset += 1) {
+      months.push(shiftMonth(endYm, offset));
+    }
+    return months;
+  }
+
+  function formatCompactTwd(val) {
+    const num = Number(val) || 0;
+    const abs = Math.abs(num);
+    const sign = num < 0 ? '-' : '';
+    if (abs >= 10000) {
+      const k = Math.round((abs / 1000) * 10) / 10;
+      return `${sign}$${k}k`;
+    }
+    if (abs >= 1000) {
+      const k = Math.round((abs / 1000) * 10) / 10;
+      return `${sign}$${k}k`;
+    }
+    return `${sign}$${abs}`;
+  }
+
   // =========================================================================
   // 應用程式狀態
   // =========================================================================
@@ -172,8 +215,10 @@
 
     // 資料快取
     savingsGoal: null,
+    sixMonthTransactions: [],
     overviewTransactions: [],
     recentTransactions: [],
+    tripTransactions: [],
     recurringExpenses: [],
     reconcileStatement: null,
     reconcileTransactions: [],
@@ -184,9 +229,14 @@
     entryCategoryManual: false,
     entryPaymentMethod: 'credit_card',
     recentFilter: 'all',
+    tripFilter: 'all',
     reconcileFilter: 'all',
+    excludeTripFromBudget: loadExcludeTripPref(),
+    goalModalAutoSync: false,
+    goalModalSavedBudget: 0,
 
     chartInstance: null,
+    trendChartInstance: null,
     isLoading: false
   };
 
@@ -356,10 +406,12 @@
 
   async function loadOverviewData() {
     const ym = state.overviewMonth;
+    const months = getSixMonthSequence(ym);
+    const startDate = `${months[0]}-01`;
     const lastDay = getDaysInMonth(ym);
-    const startDate = `${ym}-01`;
     const endDate = `${ym}-${pad2(lastDay)}`;
 
+    // 以單次查詢抓回「所選月份往前推算 6 個月」之所有交易紀錄，前端再依月分組
     const [goalRes, txRes] = await Promise.all([
       sb.from('savings_goals').select('*').eq('month', ym).maybeSingle(),
       sb
@@ -374,13 +426,22 @@
     if (goalRes.error) throw goalRes.error;
     if (txRes.error) throw txRes.error;
 
-    state.savingsGoal = goalRes.data || {
-      month: ym,
-      monthly_income: 0,
-      target_saving: 0,
-      monthly_budget: 0
-    };
-    state.overviewTransactions = (txRes.data || []).map(normalizeTx);
+    state.savingsGoal = goalRes.data
+      ? {
+          ...goalRes.data,
+          auto_sync_income: Boolean(goalRes.data.auto_sync_income)
+        }
+      : {
+          month: ym,
+          monthly_income: 0,
+          target_saving: 0,
+          monthly_budget: 0,
+          auto_sync_income: false
+        };
+    state.sixMonthTransactions = (txRes.data || []).map(normalizeTx);
+    state.overviewTransactions = state.sixMonthTransactions.filter((t) =>
+      t.tx_date.startsWith(ym)
+    );
   }
 
   async function loadRecentTransactions() {
@@ -393,6 +454,19 @@
 
     if (error) throw error;
     state.recentTransactions = (data || []).map(normalizeTx);
+  }
+
+  async function loadTripTransactions() {
+    const { data, error } = await sb
+      .from('transactions')
+      .select('*')
+      .not('trip_tag', 'is', null)
+      .neq('trip_tag', '')
+      .order('tx_date', { ascending: false })
+      .order('created_at', { ascending: false });
+
+    if (error) throw error;
+    state.tripTransactions = (data || []).map(normalizeTx);
   }
 
   async function loadReconcileData() {
@@ -420,14 +494,32 @@
   }
 
   function normalizeTx(row) {
+    const cleanTripTag = row.trip_tag ? String(row.trip_tag).trim() : '';
     return {
       ...row,
       amount: Math.round(Number(row.amount) || 0),
       tx_date: String(row.tx_date || '').slice(0, 10),
       item: String(row.item || '').trim(),
       note: String(row.note || '').trim(),
+      trip_tag: cleanTripTag || null,
       is_reconciled: Boolean(row.is_reconciled)
     };
+  }
+
+  function getHistoricalTripTags(includeDefault = true) {
+    const seen = new Set();
+    const tags = [];
+    if (includeDefault) {
+      seen.add('旅遊');
+      tags.push('旅遊');
+    }
+    state.tripTransactions.forEach((tx) => {
+      if (tx.trip_tag && !seen.has(tx.trip_tag)) {
+        seen.add(tx.trip_tag);
+        tags.push(tx.trip_tag);
+      }
+    });
+    return tags;
   }
 
   async function refreshAllData(showSpinner = true) {
@@ -442,6 +534,7 @@
         loadRecurringExpenses(),
         loadOverviewData(),
         loadRecentTransactions(),
+        loadTripTransactions(),
         loadReconcileData()
       ]);
       renderAll();
@@ -457,30 +550,54 @@
   // =========================================================================
   // 渲染：分頁一（總覽與「先存再花」存款監控）
   // =========================================================================
+  function getOverviewMonthIncome() {
+    return state.overviewTransactions
+      .filter((t) => t.type === 'income')
+      .reduce((sum, t) => sum + t.amount, 0);
+  }
+
   function renderOverview() {
     const ym = state.overviewMonth;
     document.getElementById('overview-month-label').textContent = ym;
 
-    const goal = state.savingsGoal || { monthly_budget: 0, target_saving: 0, monthly_income: 0 };
-    const budget = Math.round(Number(goal.monthly_budget) || 0);
+    const goal = state.savingsGoal || {
+      monthly_budget: 0,
+      target_saving: 0,
+      monthly_income: 0,
+      auto_sync_income: false
+    };
+    const savedBudget = Math.round(Number(goal.monthly_budget) || 0);
     const targetSaving = Math.round(Number(goal.target_saving) || 0);
+    const autoSyncIncome = Boolean(goal.auto_sync_income);
 
     // 啟用中的固定支出總和
     const activeFixedTotal = state.recurringExpenses
       .filter((r) => r.is_active)
       .reduce((sum, r) => sum + r.amount, 0);
 
-    // 本月其他已花費：排除已透過 recurring_ref 自動入帳的固定支出，避免與固定支出總和重複扣減
+    // 當月消費支出、收入與旅遊隔離統計
     const monthExpenses = state.overviewTransactions.filter((t) => t.type === 'expense');
-    const otherSpent = monthExpenses
-      .filter((t) => !t.recurring_ref)
-      .reduce((sum, t) => sum + t.amount, 0);
-    const allMonthExpense = monthExpenses.reduce((sum, t) => sum + t.amount, 0);
-    const allMonthIncome = state.overviewTransactions
-      .filter((t) => t.type === 'income')
+    const nonRecurringExpenses = monthExpenses.filter((t) => !t.recurring_ref);
+    const excludedTripAmount = nonRecurringExpenses
+      .filter((t) => Boolean(t.trip_tag))
       .reduce((sum, t) => sum + t.amount, 0);
 
-    const spendablePool = budget - targetSaving - activeFixedTotal;
+    // 本月其他已花費：排除已透過 recurring_ref 自動入帳的固定支出；若開啟旅遊隔離再扣除含 trip_tag 消費
+    const otherSpent = state.excludeTripFromBudget
+      ? nonRecurringExpenses
+          .filter((t) => !t.trip_tag)
+          .reduce((sum, t) => sum + t.amount, 0)
+      : nonRecurringExpenses.reduce((sum, t) => sum + t.amount, 0);
+
+    const allMonthExpense = monthExpenses.reduce((sum, t) => sum + t.amount, 0);
+    const allMonthIncome = getOverviewMonthIncome();
+
+    // 自動連動本月實際收入：若開啟且當月有入帳收入則套用實際收入，否則優雅退回預設預算
+    const isUsingAutoIncome = autoSyncIncome && allMonthIncome > 0;
+    const isFallbackBudget = autoSyncIncome && allMonthIncome <= 0;
+    const effectiveBudget = isUsingAutoIncome ? allMonthIncome : savedBudget;
+
+    const spendablePool = effectiveBudget - targetSaving - activeFixedTotal;
     const remaining = spendablePool - otherSpent;
 
     // 計算當月剩餘天數（台灣時間）
@@ -507,7 +624,7 @@
     const allowanceBox = document.getElementById('daily-allowance-box');
 
     let ratio = 0;
-    if (budget <= 0) {
+    if (effectiveBudget <= 0) {
       badgeEl.textContent = '尚未設定預算';
       badgeEl.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-700/70 text-slate-300 border border-slate-600/60';
       remEl.className = 'text-3xl sm:text-4xl font-extrabold tabular-nums tracking-tight text-slate-300 mt-1';
@@ -550,15 +667,358 @@
     remEl.textContent = formatMoney(remaining);
     dailyEl.textContent = remainingDays > 0 ? formatMoney(dailyAvg) : '--';
     document.getElementById('overview-days-left').textContent = daysLabel;
-    document.getElementById('overview-budget').textContent = formatMoney(budget);
+    document.getElementById('overview-budget').textContent = formatMoney(effectiveBudget);
+    document.getElementById('overview-budget-mode-badge').classList.toggle('hidden', !isUsingAutoIncome);
+    document.getElementById('overview-budget-fallback-hint').classList.toggle('hidden', !isFallbackBudget);
+
     document.getElementById('overview-target-saving').textContent = formatMoney(targetSaving);
     document.getElementById('overview-fixed-total').textContent = formatMoney(activeFixedTotal);
     document.getElementById('overview-other-spent').textContent = formatMoney(otherSpent);
+
+    const excludedHintEl = document.getElementById('overview-excluded-trip-hint');
+    if (state.excludeTripFromBudget && excludedTripAmount > 0) {
+      excludedHintEl.textContent = `已排除旅遊 ${formatMoney(excludedTripAmount)}`;
+      excludedHintEl.classList.remove('hidden');
+    } else {
+      excludedHintEl.classList.add('hidden');
+    }
+
+    document
+      .getElementById('overview-exclude-trip-switch')
+      .setAttribute('aria-checked', state.excludeTripFromBudget ? 'true' : 'false');
+
     document.getElementById('overview-all-expense').textContent = formatMoney(allMonthExpense);
     document.getElementById('overview-total-income').textContent = formatMoney(allMonthIncome);
 
-    // 圓餅圖與各分類佔比
+    // 1. 本月投資達成率小卡片
+    renderInvestProgress(targetSaving);
+
+    // 2. 圓餅圖與各分類佔比
     renderCategoryChart(monthExpenses, allMonthExpense);
+
+    // 3. 近 6 個月收支與儲蓄率趨勢圖
+    renderSixMonthTrendChart();
+
+    // 4. 旅遊花費統計小卡片
+    renderTripStats();
+  }
+
+  function renderInvestProgress(targetSaving) {
+    // 沿用既有「轉入股市」判斷邏輯（type === 'invest_transfer' 或 category === '轉入股市'）
+    const investedTotal = state.overviewTransactions
+      .filter((t) => t.type === 'invest_transfer' || t.category === '轉入股市')
+      .reduce((sum, t) => sum + t.amount, 0);
+
+    const subEl = document.getElementById('invest-progress-sub');
+    const badgeEl = document.getElementById('invest-status-badge');
+    const barEl = document.getElementById('invest-progress-bar');
+    const rateEl = document.getElementById('invest-rate-text');
+    const gapEl = document.getElementById('invest-gap-text');
+
+    subEl.textContent = `已轉入 ${formatMoney(investedTotal)} / 目標 ${formatMoney(targetSaving)}`;
+
+    if (targetSaving <= 0) {
+      badgeEl.textContent = '未設目標';
+      badgeEl.className = 'text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-700/70 text-slate-300 border border-slate-600/60 shrink-0';
+      barEl.className = 'h-full rounded-full bg-slate-600 transition-all duration-300';
+      barEl.style.width = '0%';
+      rateEl.textContent = '--%';
+      gapEl.textContent = '請於「編輯目標」設定目標存款';
+      gapEl.className = 'text-slate-400';
+      return;
+    }
+
+    const rawRate = (investedTotal / targetSaving) * 100;
+    const displayRate = Math.round(rawRate * 10) / 10;
+    const barPct = Math.max(0, Math.min(100, displayRate));
+    const achieved = investedTotal >= targetSaving;
+
+    rateEl.textContent = `${displayRate}%`;
+    barEl.style.width = `${barPct}%`;
+
+    if (achieved) {
+      const surplus = investedTotal - targetSaving;
+      badgeEl.textContent = '已達標 ✓';
+      badgeEl.className = 'text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/45 shrink-0';
+      barEl.className = 'h-full rounded-full bg-gradient-to-r from-emerald-400 to-teal-300 transition-all duration-300';
+      gapEl.textContent = surplus > 0 ? `已達標！超額 +${formatMoney(surplus)}` : '已達成當月目標！';
+      gapEl.className = 'text-emerald-400 font-semibold';
+    } else {
+      const gap = targetSaving - investedTotal;
+      badgeEl.textContent = '進行中';
+      badgeEl.className = 'text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/35 shrink-0';
+      barEl.className = 'h-full rounded-full bg-gradient-to-r from-indigo-400 to-sky-400 transition-all duration-300';
+      gapEl.textContent = `距目標還差 ${formatMoney(gap)}`;
+      gapEl.className = 'text-amber-300 font-medium';
+    }
+  }
+
+  function renderSixMonthTrendChart() {
+    const months = getSixMonthSequence(state.overviewMonth);
+    const rangeEl = document.getElementById('trend-range-label');
+    const avgEl = document.getElementById('trend-avg-rate');
+    const wrapperEl = document.getElementById('trend-chart-wrapper');
+    const emptyEl = document.getElementById('trend-chart-empty');
+
+    rangeEl.textContent = `${months[0]} ~ ${months[months.length - 1]}`;
+
+    const buckets = new Map();
+    months.forEach((m) => {
+      buckets.set(m, { month: m, income: 0, expense: 0 });
+    });
+
+    state.sixMonthTransactions.forEach((tx) => {
+      const ym = tx.tx_date.slice(0, 7);
+      const b = buckets.get(ym);
+      if (!b) return;
+      if (tx.type === 'income') {
+        b.income += tx.amount;
+      } else if (tx.type === 'expense') {
+        // 僅計入消費支出，排除轉入股市 (invest_transfer)
+        b.expense += tx.amount;
+      }
+    });
+
+    const rows = months.map((m) => {
+      const b = buckets.get(m);
+      const rate = b.income > 0 ? Math.round(((b.income - b.expense) / b.income) * 1000) / 10 : 0;
+      return { ...b, savingsRate: rate };
+    });
+
+    const hasAnyData = rows.some((r) => r.income > 0 || r.expense > 0);
+    const totalIncome6m = rows.reduce((s, r) => s + r.income, 0);
+    const totalExpense6m = rows.reduce((s, r) => s + r.expense, 0);
+    const overallRate =
+      totalIncome6m > 0
+        ? Math.round(((totalIncome6m - totalExpense6m) / totalIncome6m) * 1000) / 10
+        : 0;
+    avgEl.textContent = `6月儲蓄率 ${overallRate}%`;
+
+    if (!hasAnyData) {
+      wrapperEl.classList.add('hidden');
+      emptyEl.classList.remove('hidden');
+      if (state.trendChartInstance) {
+        state.trendChartInstance.destroy();
+        state.trendChartInstance = null;
+      }
+      return;
+    }
+
+    wrapperEl.classList.remove('hidden');
+    emptyEl.classList.add('hidden');
+
+    const spansTwoYears = months[0].slice(0, 4) !== months[months.length - 1].slice(0, 4);
+    const labels = months.map((m) =>
+      spansTwoYears ? `${m.slice(2, 4)}/${Number(m.slice(5))}` : `${Number(m.slice(5))}月`
+    );
+
+    const ctx = document.getElementById('trend-chart').getContext('2d');
+    if (state.trendChartInstance) {
+      state.trendChartInstance.destroy();
+    }
+
+    state.trendChartInstance = new Chart(ctx, {
+      data: {
+        labels,
+        datasets: [
+          {
+            type: 'bar',
+            label: '總收入',
+            data: rows.map((r) => r.income),
+            yAxisID: 'y',
+            backgroundColor: 'rgba(16, 185, 129, 0.72)',
+            borderColor: '#10b981',
+            borderWidth: 1,
+            borderRadius: 5,
+            maxBarThickness: 18,
+            order: 2
+          },
+          {
+            type: 'bar',
+            label: '總消費',
+            data: rows.map((r) => r.expense),
+            yAxisID: 'y',
+            backgroundColor: 'rgba(244, 63, 94, 0.72)',
+            borderColor: '#f43f5e',
+            borderWidth: 1,
+            borderRadius: 5,
+            maxBarThickness: 18,
+            order: 2
+          },
+          {
+            type: 'line',
+            label: '儲蓄率 %',
+            data: rows.map((r) => r.savingsRate),
+            yAxisID: 'y1',
+            borderColor: '#38bdf8',
+            backgroundColor: 'rgba(56, 189, 248, 0.2)',
+            pointBackgroundColor: '#38bdf8',
+            pointBorderColor: '#0f172a',
+            pointBorderWidth: 1.5,
+            pointRadius: 3.5,
+            pointHoverRadius: 5,
+            borderWidth: 2.5,
+            tension: 0.32,
+            order: 1
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: {
+          mode: 'index',
+          intersect: false
+        },
+        plugins: {
+          legend: {
+            position: 'top',
+            align: 'end',
+            labels: {
+              color: '#cbd5e1',
+              boxWidth: 10,
+              boxHeight: 10,
+              padding: 10,
+              font: { size: 11 }
+            }
+          },
+          tooltip: {
+            backgroundColor: '#0f172a',
+            borderColor: 'rgba(148,163,184,0.32)',
+            borderWidth: 1,
+            titleColor: '#f8fafc',
+            bodyColor: '#cbd5e1',
+            padding: 10,
+            titleFont: { size: 12 },
+            bodyFont: { size: 11 },
+            callbacks: {
+              title(items) {
+                const idx = items[0]?.dataIndex ?? 0;
+                return rows[idx]?.month || '';
+              },
+              label(context) {
+                const dsLabel = context.dataset.label || '';
+                const val = context.parsed.y;
+                if (context.dataset.yAxisID === 'y1') {
+                  return ` ${dsLabel}: ${val}%`;
+                }
+                return ` ${dsLabel}: ${formatMoney(val)}`;
+              },
+              afterBody(items) {
+                const idx = items[0]?.dataIndex ?? 0;
+                const r = rows[idx];
+                if (!r) return '';
+                return ` 淨儲蓄: ${formatMoney(r.income - r.expense, true)}`;
+              }
+            }
+          }
+        },
+        scales: {
+          x: {
+            grid: { display: false },
+            ticks: {
+              color: '#94a3b8',
+              font: { size: 10 }
+            }
+          },
+          y: {
+            position: 'left',
+            beginAtZero: true,
+            grid: {
+              color: 'rgba(148, 163, 184, 0.1)'
+            },
+            ticks: {
+              color: '#94a3b8',
+              font: { size: 10 },
+              maxTicksLimit: 5,
+              callback(value) {
+                return formatCompactTwd(value);
+              }
+            }
+          },
+          y1: {
+            position: 'right',
+            suggestedMin: 0,
+            suggestedMax: 100,
+            grid: {
+              drawOnChartArea: false
+            },
+            ticks: {
+              color: '#38bdf8',
+              font: { size: 10 },
+              maxTicksLimit: 5,
+              callback(value) {
+                return `${value}%`;
+              }
+            }
+          }
+        }
+      }
+    });
+  }
+
+  function renderTripStats() {
+    const listEl = document.getElementById('trip-stats-list');
+    const totalEl = document.getElementById('trip-stats-total');
+
+    const map = new Map();
+    state.tripTransactions.forEach((tx) => {
+      if (tx.type !== 'expense' || !tx.trip_tag) return;
+      if (!map.has(tx.trip_tag)) {
+        map.set(tx.trip_tag, {
+          tag: tx.trip_tag,
+          amount: 0,
+          count: 0,
+          minDate: tx.tx_date,
+          maxDate: tx.tx_date
+        });
+      }
+      const g = map.get(tx.trip_tag);
+      g.amount += tx.amount;
+      g.count += 1;
+      if (tx.tx_date < g.minDate) g.minDate = tx.tx_date;
+      if (tx.tx_date > g.maxDate) g.maxDate = tx.tx_date;
+    });
+
+    const groups = Array.from(map.values()).sort(
+      (a, b) => b.maxDate.localeCompare(a.maxDate) || b.amount - a.amount
+    );
+
+    const grandTotal = groups.reduce((s, g) => s + g.amount, 0);
+    totalEl.textContent = formatMoney(grandTotal);
+
+    if (groups.length === 0) {
+      listEl.innerHTML = `<div class="py-6 text-center text-xs text-slate-500">尚無旅遊標籤消費紀錄，可於「補記」加上旅程標籤</div>`;
+      return;
+    }
+
+    listEl.innerHTML = groups
+      .map((g) => {
+        const rangeStr =
+          g.minDate === g.maxDate
+            ? g.minDate.replace(/-/g, '/')
+            : `${g.minDate.replace(/-/g, '/')} ~ ${g.maxDate.slice(5).replace(/-/g, '/')}`;
+        return `
+          <button
+            type="button"
+            data-jump-trip-tag="${escapeHtml(g.tag)}"
+            class="w-full text-left sub-tile p-3 flex items-center justify-between gap-3 hover:border-violet-400/50 active:scale-[0.99] transition"
+          >
+            <div class="min-w-0 flex-1 space-y-1">
+              <div class="flex items-center gap-2">
+                <span class="trip-badge text-[11px] px-2 py-0.5 rounded-full font-semibold truncate">✈️ ${escapeHtml(g.tag)}</span>
+                <span class="text-[11px] text-slate-400 shrink-0">${g.count} 筆</span>
+              </div>
+              <div class="text-[11px] text-slate-500 tabular-nums">${escapeHtml(rangeStr)}</div>
+            </div>
+            <div class="text-right shrink-0">
+              <div class="text-sm font-extrabold tabular-nums text-white">${formatMoney(g.amount)}</div>
+              <div class="text-[10px] text-cyan-300 mt-0.5">查看明細 →</div>
+            </div>
+          </button>
+        `;
+      })
+      .join('');
   }
 
   function renderCategoryChart(monthExpenses, totalExpense) {
@@ -732,29 +1192,113 @@
     }
   }
 
+  function renderTripTagChips(containerId, inputId, clearBtnId) {
+    const container = document.getElementById(containerId);
+    const input = document.getElementById(inputId);
+    const clearBtn = document.getElementById(clearBtnId);
+    if (!container || !input) return;
+
+    const currentVal = input.value.trim();
+    if (clearBtn) {
+      clearBtn.classList.toggle('hidden', !currentVal);
+    }
+
+    const tags = getHistoricalTripTags(true);
+    container.innerHTML = tags
+      .map((tag) => {
+        const active = currentVal === tag ? 'active' : '';
+        return `
+          <button
+            type="button"
+            data-pick-trip-tag="${escapeHtml(tag)}"
+            class="trip-chip ${active} px-2.5 py-1 rounded-full text-[11px] font-medium shrink-0"
+          >
+            ✈️ ${escapeHtml(tag)}
+          </button>
+        `;
+      })
+      .join('');
+  }
+
   function renderEntryTypeUI() {
     const expBtn = document.getElementById('entry-type-expense');
     const incBtn = document.getElementById('entry-type-income');
     const submitBtn = document.getElementById('entry-submit-btn');
+    const tripSection = document.getElementById('entry-trip-section');
 
     if (state.entryType === 'expense') {
       expBtn.className = 'px-3.5 py-1.5 rounded-lg text-xs font-semibold transition bg-rose-500/20 text-rose-300 border border-rose-500/40';
       incBtn.className = 'px-3.5 py-1.5 rounded-lg text-xs font-semibold transition text-slate-400 border border-transparent';
       submitBtn.textContent = '記一筆支出';
+      tripSection.classList.remove('hidden');
     } else {
       expBtn.className = 'px-3.5 py-1.5 rounded-lg text-xs font-semibold transition text-slate-400 border border-transparent';
       incBtn.className = 'px-3.5 py-1.5 rounded-lg text-xs font-semibold transition bg-emerald-500/20 text-emerald-300 border border-emerald-500/40';
       submitBtn.textContent = '記一筆收入';
+      tripSection.classList.add('hidden');
     }
     renderEntryCategoryGrid();
     renderEntryPaymentUI();
+    renderTripTagChips('entry-trip-chips', 'entry-trip-tag', 'entry-trip-clear');
+  }
+
+  function renderRecentTripFilterBar() {
+    const bar = document.getElementById('recent-trip-filter-bar');
+    const dbTags = getHistoricalTripTags(false);
+
+    // 若目前選取的特定旅遊標籤已不存在，回退至全部
+    if (
+      state.tripFilter !== 'all' &&
+      state.tripFilter !== 'any_trip' &&
+      !dbTags.includes(state.tripFilter)
+    ) {
+      state.tripFilter = 'all';
+    }
+
+    const pills = [
+      { key: 'all', label: '全部旅程' },
+      { key: 'any_trip', label: '✈️ 僅看旅遊' },
+      ...dbTags.map((tag) => ({ key: tag, label: `✈️ ${tag}` }))
+    ];
+
+    bar.innerHTML = pills
+      .map((p) => {
+        const isActive = state.tripFilter === p.key;
+        const cls =
+          p.key === 'all'
+            ? `filter-chip ${isActive ? 'active' : ''}`
+            : `trip-chip ${isActive ? 'active' : ''}`;
+        return `
+          <button
+            type="button"
+            data-trip-filter="${escapeHtml(p.key)}"
+            class="${cls} px-3 py-1 rounded-full text-[11px] font-medium shrink-0"
+          >
+            ${escapeHtml(p.label)}
+          </button>
+        `;
+      })
+      .join('');
   }
 
   function renderRecentTransactions() {
+    renderRecentTripFilterBar();
+
     const listEl = document.getElementById('recent-tx-list');
     const countEl = document.getElementById('recent-tx-count');
+    const summaryBar = document.getElementById('recent-trip-summary-bar');
+    const summaryLabel = document.getElementById('recent-trip-summary-label');
+    const summaryAmt = document.getElementById('recent-trip-summary-amount');
 
-    const filtered = state.recentTransactions.filter((tx) => {
+    // 篩選旅遊標籤時使用完整歷史旅遊交易，避免超過近 60 筆而被截斷
+    let sourceList = state.recentTransactions;
+    if (state.tripFilter === 'any_trip') {
+      sourceList = state.tripTransactions;
+    } else if (state.tripFilter !== 'all') {
+      sourceList = state.tripTransactions.filter((t) => t.trip_tag === state.tripFilter);
+    }
+
+    const filtered = sourceList.filter((tx) => {
       if (state.recentFilter === 'credit_card') return tx.payment_method === 'credit_card';
       if (state.recentFilter === 'cash') return tx.payment_method === 'cash' && tx.type === 'expense';
       if (state.recentFilter === 'income') return tx.type === 'income';
@@ -762,6 +1306,20 @@
     });
 
     countEl.textContent = `${filtered.length} 筆`;
+
+    if (state.tripFilter !== 'all') {
+      const tripExpenseTotal = filtered
+        .filter((t) => t.type === 'expense')
+        .reduce((s, t) => s + t.amount, 0);
+      summaryLabel.textContent =
+        state.tripFilter === 'any_trip'
+          ? `✈️ 全部旅遊消費（${filtered.length} 筆）`
+          : `✈️ ${state.tripFilter}（${filtered.length} 筆）`;
+      summaryAmt.textContent = formatMoney(tripExpenseTotal);
+      summaryBar.classList.remove('hidden');
+    } else {
+      summaryBar.classList.add('hidden');
+    }
 
     if (filtered.length === 0) {
       listEl.innerHTML = `<div class="py-8 text-center text-xs text-slate-500">目前沒有符合條件的交易紀錄</div>`;
@@ -784,6 +1342,9 @@
           tx.payment_method === 'credit_card'
             ? `<span class="text-[10px] px-1.5 py-0.5 rounded-md bg-sky-500/15 text-sky-300 border border-sky-500/25">💳 刷卡${tx.billing_month ? ` ${escapeHtml(tx.billing_month)}` : ''}</span>`
             : `<span class="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">💵 現金</span>`;
+        const tripBadge = tx.trip_tag
+          ? `<span class="trip-badge text-[10px] px-2 py-0.5 rounded-full font-semibold">✈️ ${escapeHtml(tx.trip_tag)}</span>`
+          : '';
         const catColor = getCategoryColor(tx.category);
         const recMark =
           tx.payment_method === 'credit_card' && tx.is_reconciled
@@ -808,6 +1369,7 @@
                 <span class="tabular-nums">${escapeHtml(tx.tx_date)}</span>
                 <span class="px-1.5 py-0.5 rounded-md bg-slate-800 text-slate-300 text-[10px]">${escapeHtml(tx.category)}</span>
                 ${pmBadge}
+                ${tripBadge}
                 ${subNote ? `<span class="truncate max-w-[140px] text-slate-500">${escapeHtml(subNote)}</span>` : ''}
               </div>
             </div>
@@ -947,9 +1509,10 @@
                       : '<span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 shrink-0">未核對</span>'
                   }
                 </div>
-                <div class="flex items-center gap-2 text-[11px] text-slate-400 mt-0.5">
+                <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 mt-0.5">
                   <span class="tabular-nums">${escapeHtml(tx.tx_date)}</span>
                   <span>${escapeHtml(tx.category)}</span>
+                  ${tx.trip_tag ? `<span class="trip-badge text-[10px] px-1.5 py-0.2 rounded-full">✈️ ${escapeHtml(tx.trip_tag)}</span>` : ''}
                   ${isCredit ? '<span class="text-emerald-400">折抵／退款</span>' : ''}
                 </div>
               </div>
@@ -1106,8 +1669,10 @@
   function openEditTxModal(txId) {
     const tx =
       state.recentTransactions.find((t) => t.id === txId) ||
+      state.tripTransactions.find((t) => t.id === txId) ||
       state.reconcileTransactions.find((t) => t.id === txId) ||
-      state.overviewTransactions.find((t) => t.id === txId);
+      state.overviewTransactions.find((t) => t.id === txId) ||
+      state.sixMonthTransactions.find((t) => t.id === txId);
     if (!tx) return;
 
     document.getElementById('edit-tx-id').value = tx.id;
@@ -1118,7 +1683,9 @@
     document.getElementById('edit-tx-date').value = tx.tx_date;
     document.getElementById('edit-tx-pm').value = tx.payment_method || 'credit_card';
     document.getElementById('edit-tx-billing').value = tx.billing_month || '';
+    document.getElementById('edit-tx-trip-tag').value = tx.trip_tag || '';
     document.getElementById('edit-tx-note').value = tx.note || '';
+    renderTripTagChips('edit-trip-chips', 'edit-tx-trip-tag', 'edit-trip-clear');
 
     openModal('modal-edit-tx');
   }
@@ -1213,20 +1780,103 @@
       renderOverview();
     });
 
+    function syncGoalModalUI() {
+      const sw = document.getElementById('goal-auto-sync-switch');
+      const budgetInput = document.getElementById('goal-budget');
+      const hintEl = document.getElementById('goal-auto-sync-hint');
+      const actualIncome = getOverviewMonthIncome();
+
+      sw.setAttribute('aria-checked', state.goalModalAutoSync ? 'true' : 'false');
+
+      if (state.goalModalAutoSync) {
+        budgetInput.disabled = true;
+        if (actualIncome > 0) {
+          budgetInput.value = actualIncome;
+          hintEl.textContent = `⚡ 已偵測到 ${state.overviewMonth} 實際入帳收入 ${formatMoney(actualIncome)}，將自動作為本月預算基準。`;
+          hintEl.className = 'text-[11px] px-2.5 py-1.5 rounded-xl bg-sky-500/12 border border-sky-500/25 text-sky-300 leading-relaxed';
+        } else {
+          budgetInput.value = state.goalModalSavedBudget;
+          hintEl.textContent = `尚無入帳收入，將暫用預設預算 ${formatMoney(state.goalModalSavedBudget)}；待當月有收入入帳即自動切換。`;
+          hintEl.className = 'text-[11px] px-2.5 py-1.5 rounded-xl bg-amber-500/12 border border-amber-500/30 text-amber-300 leading-relaxed';
+        }
+        hintEl.classList.remove('hidden');
+      } else {
+        budgetInput.disabled = false;
+        budgetInput.value = state.goalModalSavedBudget;
+        hintEl.classList.add('hidden');
+      }
+    }
+
+    document.getElementById('overview-exclude-trip-switch').addEventListener('click', () => {
+      state.excludeTripFromBudget = !state.excludeTripFromBudget;
+      saveExcludeTripPref(state.excludeTripFromBudget);
+      renderOverview();
+      showToast(
+        state.excludeTripFromBudget
+          ? '日常預算已排除旅遊標籤花費'
+          : '日常預算已改為計入旅遊花費',
+        'info'
+      );
+    });
+
+    document.getElementById('trip-stats-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-jump-trip-tag]');
+      if (!btn) return;
+      const tag = btn.dataset.jumpTripTag;
+      state.recentFilter = 'all';
+      state.tripFilter = tag;
+      document.querySelectorAll('.tx-filter-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.txFilter === 'all');
+      });
+      switchTab('entry');
+      renderRecentTransactions();
+      const targetSec = document.getElementById('recent-tx-section');
+      if (targetSec) {
+        setTimeout(() => targetSec.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+      }
+    });
+
     document.getElementById('btn-edit-goal').addEventListener('click', () => {
-      const g = state.savingsGoal || { monthly_budget: 0, target_saving: 0, monthly_income: 0 };
+      const g = state.savingsGoal || {
+        monthly_budget: 0,
+        target_saving: 0,
+        monthly_income: 0,
+        auto_sync_income: false
+      };
+      state.goalModalAutoSync = Boolean(g.auto_sync_income);
+      state.goalModalSavedBudget = Math.round(Number(g.monthly_budget) || 0);
       document.getElementById('modal-goal-title').textContent = `編輯 ${state.overviewMonth} 預算與存款目標`;
-      document.getElementById('goal-budget').value = Math.round(Number(g.monthly_budget) || 0);
       document.getElementById('goal-target-saving').value = Math.round(Number(g.target_saving) || 0);
       document.getElementById('goal-income').value = Math.round(Number(g.monthly_income) || 0);
+      syncGoalModalUI();
       openModal('modal-goal');
+    });
+
+    document.getElementById('goal-auto-sync-switch').addEventListener('click', () => {
+      if (!state.goalModalAutoSync) {
+        state.goalModalSavedBudget = Math.max(
+          0,
+          Math.round(Number(document.getElementById('goal-budget').value) || 0)
+        );
+      }
+      state.goalModalAutoSync = !state.goalModalAutoSync;
+      syncGoalModalUI();
+    });
+
+    document.getElementById('goal-budget').addEventListener('input', (e) => {
+      if (!state.goalModalAutoSync) {
+        state.goalModalSavedBudget = Math.max(0, Math.round(Number(e.target.value) || 0));
+      }
     });
 
     document.getElementById('goal-form').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const monthly_budget = Math.max(0, Math.round(Number(document.getElementById('goal-budget').value) || 0));
+      const monthly_budget = state.goalModalAutoSync
+        ? state.goalModalSavedBudget
+        : Math.max(0, Math.round(Number(document.getElementById('goal-budget').value) || 0));
       const target_saving = Math.max(0, Math.round(Number(document.getElementById('goal-target-saving').value) || 0));
       const monthly_income = Math.max(0, Math.round(Number(document.getElementById('goal-income').value) || 0));
+      const auto_sync_income = Boolean(state.goalModalAutoSync);
 
       try {
         const { data, error } = await sb
@@ -1236,7 +1886,8 @@
               month: state.overviewMonth,
               monthly_budget,
               target_saving,
-              monthly_income
+              monthly_income,
+              auto_sync_income
             },
             { onConflict: 'month' }
           )
@@ -1244,10 +1895,16 @@
           .single();
 
         if (error) throw error;
-        state.savingsGoal = data;
+        state.savingsGoal = {
+          ...data,
+          auto_sync_income: Boolean(data.auto_sync_income)
+        };
         closeModal('modal-goal');
         renderOverview();
-        showToast(`已更新 ${state.overviewMonth} 預算與存款目標`, 'success');
+        showToast(
+          `已更新 ${state.overviewMonth} 目標${auto_sync_income ? '（已開啟收入自動連動）' : ''}`,
+          'success'
+        );
       } catch (err) {
         showToast(`儲存失敗：${err.message || err}`, 'error');
       }
@@ -1318,12 +1975,51 @@
 
     document.getElementById('entry-date').addEventListener('change', renderEntryPaymentUI);
 
+    // 旅遊標籤晶片互動（快速補記表單）
+    document.getElementById('entry-trip-chips').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-pick-trip-tag]');
+      if (!btn) return;
+      const input = document.getElementById('entry-trip-tag');
+      const picked = btn.dataset.pickTripTag;
+      input.value = input.value.trim() === picked ? '' : picked;
+      renderTripTagChips('entry-trip-chips', 'entry-trip-tag', 'entry-trip-clear');
+    });
+    document.getElementById('entry-trip-tag').addEventListener('input', () => {
+      renderTripTagChips('entry-trip-chips', 'entry-trip-tag', 'entry-trip-clear');
+    });
+    document.getElementById('entry-trip-clear').addEventListener('click', () => {
+      document.getElementById('entry-trip-tag').value = '';
+      renderTripTagChips('entry-trip-chips', 'entry-trip-tag', 'entry-trip-clear');
+    });
+
+    // 旅遊標籤晶片互動（編輯明細 Modal）
+    document.getElementById('edit-trip-chips').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-pick-trip-tag]');
+      if (!btn) return;
+      const input = document.getElementById('edit-tx-trip-tag');
+      const picked = btn.dataset.pickTripTag;
+      input.value = input.value.trim() === picked ? '' : picked;
+      renderTripTagChips('edit-trip-chips', 'edit-tx-trip-tag', 'edit-trip-clear');
+    });
+    document.getElementById('edit-tx-trip-tag').addEventListener('input', () => {
+      renderTripTagChips('edit-trip-chips', 'edit-tx-trip-tag', 'edit-trip-clear');
+    });
+    document.getElementById('edit-trip-clear').addEventListener('click', () => {
+      document.getElementById('edit-tx-trip-tag').value = '';
+      renderTripTagChips('edit-trip-chips', 'edit-tx-trip-tag', 'edit-trip-clear');
+    });
+
     document.getElementById('quick-entry-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const item = document.getElementById('entry-item').value.trim();
       const amount = Math.round(Number(document.getElementById('entry-amount').value) || 0);
       const tx_date = document.getElementById('entry-date').value;
       const note = document.getElementById('entry-note').value.trim();
+      const rawTripTag =
+        state.entryType === 'expense'
+          ? document.getElementById('entry-trip-tag').value.trim()
+          : '';
+      const trip_tag = rawTripTag || null;
 
       if (!item) return showToast('請輸入品項名稱', 'warning');
       if (amount <= 0) return showToast('金額必須大於 0', 'warning');
@@ -1344,6 +2040,7 @@
           payment_method,
           tx_date,
           billing_month,
+          trip_tag,
           is_reconciled: false,
           note
         });
@@ -1353,13 +2050,19 @@
         document.getElementById('entry-item').value = '';
         document.getElementById('entry-amount').value = '';
         document.getElementById('entry-note').value = '';
+        document.getElementById('entry-trip-tag').value = '';
         document.getElementById('entry-auto-cat-badge').classList.add('hidden');
         state.entryCategoryManual = false;
 
-        await Promise.all([loadOverviewData(), loadRecentTransactions(), loadReconcileData()]);
+        await Promise.all([
+          loadOverviewData(),
+          loadRecentTransactions(),
+          loadTripTransactions(),
+          loadReconcileData()
+        ]);
         renderAll();
         showToast(
-          `已記錄 ${item} ${formatMoney(amount)}${billing_month ? `（歸屬 ${billing_month} 期）` : ''}`,
+          `已記錄 ${item} ${formatMoney(amount)}${trip_tag ? ` [✈️ ${trip_tag}]` : ''}${billing_month ? `（歸屬 ${billing_month} 期）` : ''}`,
           'success'
         );
       } catch (err) {
@@ -1369,7 +2072,7 @@
       }
     });
 
-    // 近期明細篩選與點擊編輯
+    // 近期明細篩選（支付／類型 + 旅遊標籤）與點擊編輯
     document.querySelectorAll('.tx-filter-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.recentFilter = btn.dataset.txFilter;
@@ -1378,6 +2081,13 @@
         });
         renderRecentTransactions();
       });
+    });
+
+    document.getElementById('recent-trip-filter-bar').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-trip-filter]');
+      if (!btn) return;
+      state.tripFilter = btn.dataset.tripFilter;
+      renderRecentTransactions();
     });
 
     document.getElementById('recent-tx-list').addEventListener('click', (e) => {
@@ -1424,6 +2134,8 @@
         payment_method === 'credit_card'
           ? rawBilling || calculateBillingMonth(tx_date, payment_method, type)
           : null;
+      const rawTripTag = document.getElementById('edit-tx-trip-tag').value.trim();
+      const trip_tag = rawTripTag || null;
       const note = document.getElementById('edit-tx-note').value.trim();
 
       if (amount <= 0) return showToast('金額必須大於 0', 'warning');
@@ -1439,13 +2151,19 @@
             tx_date,
             payment_method,
             billing_month,
+            trip_tag,
             note
           })
           .eq('id', id);
         if (error) throw error;
 
         closeModal('modal-edit-tx');
-        await Promise.all([loadOverviewData(), loadRecentTransactions(), loadReconcileData()]);
+        await Promise.all([
+          loadOverviewData(),
+          loadRecentTransactions(),
+          loadTripTransactions(),
+          loadReconcileData()
+        ]);
         renderAll();
         showToast('交易紀錄已更新', 'success');
       } catch (err) {
@@ -1461,7 +2179,12 @@
         const { error } = await sb.from('transactions').delete().eq('id', id);
         if (error) throw error;
         closeModal('modal-edit-tx');
-        await Promise.all([loadOverviewData(), loadRecentTransactions(), loadReconcileData()]);
+        await Promise.all([
+          loadOverviewData(),
+          loadRecentTransactions(),
+          loadTripTransactions(),
+          loadReconcileData()
+        ]);
         renderAll();
         showToast('已刪除該筆交易', 'info');
       } catch (err) {
@@ -1649,6 +2372,8 @@
         } else {
           const recentTx = state.recentTransactions.find((t) => t.id === id);
           if (recentTx) recentTx.is_reconciled = nextVal;
+          const tripTx = state.tripTransactions.find((t) => t.id === id);
+          if (tripTx) tripTx.is_reconciled = nextVal;
           renderRecentTransactions();
         }
         return;
@@ -1668,7 +2393,11 @@
             .eq('id', id);
           if (error) throw error;
 
-          await Promise.all([loadReconcileData(), loadRecentTransactions()]);
+          await Promise.all([
+            loadReconcileData(),
+            loadRecentTransactions(),
+            loadTripTransactions()
+          ]);
           renderReconcile();
           renderRecentTransactions();
           showToast(`「${tx.item || tx.category}」已延至 ${nextBm} 期帳單`, 'success');
